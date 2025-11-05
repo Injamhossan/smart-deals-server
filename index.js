@@ -1,7 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
-require("dotenv").config();
+require("dotenv").config(); // ✅ এই লাইনটা যেন সবার উপরে থাকে
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -29,30 +29,99 @@ app.get("/", (req, res) => {
 
 async function run() {
   try {
+    // এই লাইনে error হলে catch ব্লকে চলে যাবে
     await client.connect();
+    
+    // কানেকশন সফল হলেই কেবল এই কোডগুলো রান করবে
     const db = client.db("smart_deals");
     const productsCollection = db.collection("products");
+    const bidsCollection = db.collection("bids");
 
-    // ✅ GET: Fetch all products
+    // ✅ GET: Fetch all bids
+    app.get("/bids", async (req, res) => {
+      try {
+        const result = await bidsCollection.find().toArray();
+        res.send(result);
+      } catch (error) {
+        console.error("❌ Error fetching bids:", error);
+        res.status(500).send({ message: "Failed to fetch bids", error });
+      }
+    });
+
+    // ✅ POST: Add new product (ডুপ্লিকেট রুট সরানো হয়েছে)
+    app.post("/products", async (req, res) => {
+      try {
+        const newProduct = req.body;
+
+        // ✅ Add timestamp
+        newProduct.created_at = new Date();
+
+        const result = await productsCollection.insertOne(newProduct);
+        res.send(result);
+      } catch (error) {
+        console.error("❌ Error adding product:", error);
+        res.status(500).send({ message: "Failed to add product", error });
+      }
+    });
+
+    // ✅ GET: Fetch all products (optionally by email)
     app.get("/products", async (req, res) => {
       try {
-        const products = await productsCollection.find().toArray();
-        res.send(products);
+        let query = {}; // Default: empty query, gets all products
+
+        if (req.query.email) {
+          query = { "seller.email": req.query.email };
+        }
+        const result = await productsCollection.find(query).toArray();
+        res.send(result);
       } catch (error) {
         console.error("❌ Error fetching products:", error);
         res.status(500).send({ message: "Failed to fetch products", error });
       }
     });
 
-    // ✅ POST: Add new product
-    app.post("/products", async (req, res) => {
+    // ✅ GET: Fetch a SINGLE product by ID (আপনার রিকোয়েস্ট করা রুট)
+    // ✅ GET: Fetch a SINGLE product by ID (স্ট্রিং ID দিয়ে খোঁজার জন্য আপডেট করা)
+    app.get("/products/:id", async (req, res) => {
       try {
-        const newProduct = req.body;
-        const result = await productsCollection.insertOne(newProduct);
+        const id = req.params.id;
+
+        // ✅✅✅ পরিবর্তন এখানে ✅✅✅
+        // আমরা আর new ObjectId() ব্যবহার করছি না
+        // কারণ আপনার ডাটাবেসে ID-টা স্ট্রিং হিসাবে আছে
+        const query = { _id: id }; 
+        // ✅✅✅ পরিবর্তন শেষ ✅✅✅
+
+        const result = await productsCollection.findOne(query);
+
+        if (result) {
+          res.send(result);
+        } else {
+          res
+            .status(404)
+            .send({ success: false, message: "Product not found" });
+        }
+      } catch (error) {
+        console.error("❌ Error fetching single product:", error);
+        res
+          .status(500)
+          .send({ message: "Failed to fetch product", error });
+      }
+    });
+    // ✅ GET: Latest 6 products (sorted by created_at)
+    app.get("/latest-products", async (req, res) => {
+      try {
+        const cursor = productsCollection
+          .find()
+          .sort({ created_at: -1 }) // -1 মানে নতুনগুলো আগে (descending)
+          .limit(6);
+        const result = await cursor.toArray();
         res.send(result);
       } catch (error) {
-        console.error("❌ Error adding product:", error);
-        res.status(500).send({ message: "Failed to add product", error });
+        console.error("❌ Error fetching latest products:", error);
+        res
+          .status(500)
+          .send({ message: "Failed to fetch latest products", error });
       }
     });
 
@@ -83,7 +152,7 @@ async function run() {
       }
     });
 
-    // ✅ PATCH: Update product by ID
+    // ✅ PATCH: Update product by ID (একটু উন্নত করা)
     app.patch("/products/:id", async (req, res) => {
       try {
         const id = req.params.id;
@@ -93,18 +162,17 @@ async function run() {
             .send({ success: false, message: "Invalid product ID" });
         }
 
-        const { name, price } = req.body;
-        if (!name && !price) {
+        const updates = req.body;
+        // কেউ যেন _id আপডেট করতে না পারে
+        delete updates._id; 
+
+        if (!Object.keys(updates).length) {
           return res
             .status(400)
             .send({ success: false, message: "No fields to update" });
         }
 
-        const updateDoc = {
-          $set: {},
-        };
-        if (name) updateDoc.$set.name = name;
-        if (price) updateDoc.$set.price = price;
+        const updateDoc = { $set: updates };
 
         const result = await productsCollection.updateOne(
           { _id: new ObjectId(id) },
@@ -113,13 +181,14 @@ async function run() {
 
         if (result.modifiedCount === 1) {
           res.send({ success: true, message: "Product updated successfully" });
-        } else {
-          res
-            .status(404)
-            .send({
-              success: false,
-              message: "Product not found or not updated",
-            });
+        } else if (result.matchedCount === 1 && result.modifiedCount === 0) {
+           res.send({ success: true, message: "No changes detected." });
+        }
+        else {
+          res.status(404).send({
+            success: false,
+            message: "Product not found",
+          });
         }
       } catch (error) {
         console.error("❌ Error updating product:", error);
@@ -130,14 +199,20 @@ async function run() {
     // ✅ MongoDB Connection Test
     await client.db("admin").command({ ping: 1 });
     console.log("✅ Successfully connected to MongoDB!");
+
   } catch (err) {
+    // ডাটাবেস কানেক্ট না হলে এই এরর দেখাবে
     console.error("❌ MongoDB connection error:", err);
+    // process.exit(1); // আপনি চাইলে এখানে সার্ভার বন্ধও করে দিতে পারেন
   }
 }
 
+// ✅ run() ফাংশনটিকে কল করা হচ্ছে
 run().catch(console.dir);
 
-// Start Server
+// ✅✅✅ সার্ভার চালু করার সঠিক জায়গা ✅✅✅
+// এই কোড ডাটাবেস কানেকশনের ওপর নির্ভরশীল নয়।
+// সার্ভার চালু হবেই।
 app.listen(port, () => {
   console.log(`🚀 Server is running on port ${port}`);
 });
