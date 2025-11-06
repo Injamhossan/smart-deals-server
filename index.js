@@ -5,6 +5,8 @@ require("dotenv").config(); // ✅ এই লাইনটা যেন সবা
 
 const app = express();
 const port = process.env.PORT || 5000;
+const bcrypt = require('bcrypt');
+const saltRounds = 10; 
 
 // Middleware
 app.use(cors());
@@ -27,15 +29,42 @@ app.get("/", (req, res) => {
   res.send("Smart Deals is running.......");
 });
 
+
+const verifyFireBaseToken = async (req, res, next) =>{
+    
+    const authorization = req.headers.authorization;
+    if(!authorization){
+        return res.status(401).send({message: 'unauthorized access'})
+    }
+    const token = authorization.split(' ')[1];
+    if(!token){
+        return res.status(401).send({message: 'unauthorized access'})
+    }
+
+    // verify token
+    try{
+        const decoded = await admin.auth().verifyIdToken(token);
+        console.log('after decode token', decoded);
+        req.token_email = decoded.email;
+        next();
+    }
+    catch{
+        return res.status(401).send({message: 'unauthorized access'})
+    }
+
+    
+}   
+
+
+
 async function run() {
   try {
-    // এই লাইনে error হলে catch ব্লকে চলে যাবে
     await client.connect();
-    
-    // কানেকশন সফল হলেই কেবল এই কোডগুলো রান করবে
+  
     const db = client.db("smart_deals");
     const productsCollection = db.collection("products");
     const bidsCollection = db.collection("bids");
+    const usersCollection = db.collection("user");
 
     // ✅ GET: Fetch all bids
     app.get("/bids", async (req, res) => {
@@ -48,7 +77,47 @@ async function run() {
       }
     });
 
-    // ✅ POST: Add new product (ডুপ্লিকেট রুট সরানো হয়েছে)
+
+
+
+    app.post("/sync-user", async (req, res) => {
+      try {
+        const { uid, email, displayName, photoURL } = req.body;
+
+        if (!email) {
+          return res.status(400).send({ message: "Email is required." });
+        }
+        if (!uid) {
+          return res.status(400).send({ message: "User ID (uid) is required." });
+        }
+
+        const query = { email: email }; 
+        const updateDoc = {
+          $set: {
+            uid: uid, 
+            name: displayName,
+            email: email,
+            photoURL: photoURL,
+            lastLogin: new Date(), 
+          },
+        };
+        const options = { upsert: true }; 
+        const result = await usersCollection.updateOne(query, updateDoc, options);
+
+        if (result.upsertedCount > 0) {
+          res.status(201).send({ success: true, message: "New user" });
+        } else {
+          res.status(200).send({ success: true, message: "Available user sync" });
+        }
+
+      } catch (error) {
+        console.error("❌ Error syncing user:", error);
+        res.status(500).send({ message: "Failed to sync user", error });
+      }
+    });
+
+
+    // ✅ POST: Add new product
     app.post("/products", async (req, res) => {
       try {
         const newProduct = req.body;
@@ -80,17 +149,13 @@ async function run() {
       }
     });
 
-    // ✅ GET: Fetch a SINGLE product by ID (আপনার রিকোয়েস্ট করা রুট)
-    // ✅ GET: Fetch a SINGLE product by ID (স্ট্রিং ID দিয়ে খোঁজার জন্য আপডেট করা)
+    // ✅ GET: Fetch a SINGLE product by ID
     app.get("/products/:id", async (req, res) => {
       try {
         const id = req.params.id;
 
-        // ✅✅✅ পরিবর্তন এখানে ✅✅✅
-        // আমরা আর new ObjectId() ব্যবহার করছি না
-        // কারণ আপনার ডাটাবেসে ID-টা স্ট্রিং হিসাবে আছে
+       
         const query = { _id: id }; 
-        // ✅✅✅ পরিবর্তন শেষ ✅✅✅
 
         const result = await productsCollection.findOne(query);
 
@@ -113,7 +178,7 @@ async function run() {
       try {
         const cursor = productsCollection
           .find()
-          .sort({ created_at: -1 }) // -1 মানে নতুনগুলো আগে (descending)
+          .sort({ created_at: -1 }) 
           .limit(6);
         const result = await cursor.toArray();
         res.send(result);
@@ -163,7 +228,7 @@ async function run() {
         }
 
         const updates = req.body;
-        // কেউ যেন _id আপডেট করতে না পারে
+       
         delete updates._id; 
 
         if (!Object.keys(updates).length) {
